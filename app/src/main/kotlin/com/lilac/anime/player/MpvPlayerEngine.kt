@@ -308,7 +308,11 @@ class MpvPlayerEngine(private val context: Context) {
         mpv.setOptionString("load-auto-profiles", "no")
         mpv.setOptionString("terminal", "no")
         mpv.setOptionString("msg-level", "all=info,vo=debug,gpu=debug")
-        mpv.setOptionString("vo", "gpu")
+        // vo=gpu (legacy renderer, FBO multi-pass) renders an all-black picture on
+        // some Mali GPUs (verified: Galaxy A50 / Mali-G72 / Android 11 with libmpv
+        // 0.41) while audio, OSD timing and decoding keep working. gpu-next
+        // (libplacebo) renders correctly there; fall back to gpu if unavailable.
+        mpv.setOptionString("vo", "gpu-next,gpu")
         mpv.setOptionString("hwdec", "mediacodec")
 
         // Android TV performance profile. TV devices vary widely, but avoiding
