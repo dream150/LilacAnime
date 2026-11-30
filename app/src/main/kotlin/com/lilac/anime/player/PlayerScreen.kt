@@ -1439,7 +1439,7 @@ fun PlayerScreen(
                         vttUrl = subtitleToFetch,
                         episodeKey = currentEpisode.id,
                         referer = resolved.subtitleReferer ?: resolved.referer,
-                        source = vm.playerSettings.videoSourcePreference.takeIf { it in setOf("linkkf", "animenosub", "reanime", "miruro", "ohli24") } ?: "linkkf"
+                        source = vm.playerSettings.videoSourcePreference.takeIf { it in setOf("linkkf", "linkani", "animenosub", "reanime", "miruro", "ohli24") } ?: "linkkf"
                     )
                 }.getOrNull()
                 if (!downloaded.isNullOrBlank() && File(downloaded).isFile) {

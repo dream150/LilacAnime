@@ -197,7 +197,7 @@ object MpvOfflineStore {
             streamHeaders = obj.optString("streamHeaders").takeIf { it.isNotBlank() },
             episodeNumber = obj.optInt("episodeNumber", 0),
             episodeKey = obj.optString("episodeKey"),
-            videoSource = obj.optString("videoSource", "linkkf").takeIf { it in setOf("linkkf", "animenosub", "reanime", "miruro", "ohli24") } ?: "linkkf"
+            videoSource = obj.optString("videoSource", "linkkf").takeIf { it in setOf("linkkf", "linkani", "animenosub", "reanime", "miruro", "ohli24") } ?: "linkkf"
         )
     }.getOrNull()
 

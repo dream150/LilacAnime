@@ -132,6 +132,7 @@ class Ohli24Client {
 
     suspend fun resolve(episode: Episode): LinkkfPlayerResolver.Result {
         val episodeUrl = episode.videoUrl.orEmpty()
+            .replace("https://ani.ohli24.com/", "$BASE/")
         var pageProps: JSONObject? = null
         var pageFailure: Throwable? = null
         try {
@@ -367,7 +368,7 @@ class Ohli24Client {
     private fun encPath(value: String) = URLEncoder.encode(value, "UTF-8").replace("+", "%20")
 
     companion object {
-        const val BASE = "https://ani.ohli24.com"
+        const val BASE = "https://a101.ohli24.com"
         private const val UA = "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
         private val SPECIAL = Regex("^\\s*(?:OVA|OAD|ONA|SP|SPECIAL|스페셜|특별편?|번외편?|극장판)(?![a-z])", RegexOption.IGNORE_CASE)
     }
