@@ -292,11 +292,12 @@ private fun SourcePage(vm: AnimeViewModel) {
         SettingsChipRow(
             title = "사용할 사이트",
             options = listOf(
-                "linkkf" to "Linkkf / 링크애니",
+                "linkkf" to "Linkkf",
+                "ohli24" to "애니24",
+                "linkani" to "링크애니",
                 "animenosub" to "Animenosub",
                 "reanime" to "RE:Anime",
-                "miruro" to "Miruro",
-                "ohli24" to "애니24"
+                "miruro" to "Miruro"
             ),
             selected = settings.videoSourcePreference,
             onSelect = { vm.updatePlayerSettings(context, settings.copy(videoSourcePreference = it)) },
