@@ -373,7 +373,7 @@ fun DetailScreen(
         // Current Linkkf (linkani.tv) exposes the actual HLS/VTT URLs in the
         // server-rendered watch page. Resolve that directly; do not mount the
         // generic WebView extractor for Linkkf.
-        if (vm.playerSettings.videoSourcePreference in setOf("linkkf", "linkani")) {
+        if (vm.playerSettings.videoSourcePreference == "linkkf") {
             val resolved = runCatching {
                 LinkkfPlayerResolver.resolve(context, ep)
             }.getOrNull()

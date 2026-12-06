@@ -1,7 +1,6 @@
 package com.lilac.anime.data.subtitle
 
 import com.lilac.anime.*
-import com.lilac.anime.network.ReAnimeFlixCloud
 import com.lilac.anime.core.model.*
 
 import android.os.Handler
@@ -126,7 +125,7 @@ fun StreamUrlExtractor(
                 settings.apply {
                     javaScriptEnabled = true
                     domStorageEnabled = true
-                    mediaPlaybackRequiresUserGesture = targetUrl.contains("reanime.", ignoreCase = true)
+                    mediaPlaybackRequiresUserGesture = false
                     javaScriptCanOpenWindowsAutomatically = false
                     setSupportMultipleWindows(false)
                     userAgentString = "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
@@ -313,7 +312,7 @@ fun StreamUrlExtractor(
                         if (active != null && requestRef.isNotBlank()) {
                             val activePath = runCatching { android.net.Uri.parse(active).path.orEmpty() }.getOrDefault("")
                             val refPath = runCatching { android.net.Uri.parse(requestRef).path.orEmpty() }.getOrDefault("")
-                            if (activePath.isNotBlank() && refPath.startsWith("/e/") && activePath != refPath) {
+                            if (activePath.isNotBlank() && refPath.isNotBlank() && activePath != refPath) {
                                 Log.d("ReAnimeStream", "STALE_M3U8_IGNORED active=$active requestRef=$requestRef url=$url")
                                 return
                             }
@@ -780,18 +779,7 @@ fun StreamUrlExtractor(
                         runCatching { webView.loadUrl("about:blank") }
                         mainHandler.postDelayed({
                             if (extractorActive.get() && reAnimeActiveCandidate == candidate) {
-                                ReAnimeFlixCloud.bootstrap(webView, candidate) { result, error ->
-                                    if (!extractorActive.get() || reAnimeActiveCandidate != candidate) return@bootstrap
-                                    if (result == null) {
-                                        Log.w("ReAnimeStream", "FLIX_BOOTSTRAP_FAILED index=$reAnimeCandidateIndex error=$error")
-                                    } else {
-                                        flixCloudPk = result.pk
-                                        lastM3u8Referer = "https://flixcloud.cc/"
-                                        lastM3u8Headers = result.headers
-                                        onFlixCloudPkFound(result.pk)
-                                        reportM3u8(result.m3u8Url)
-                                    }
-                                }
+                                webView.loadUrl(candidate, mapOf("Referer" to "https://reanime.cz/"))
                             }
                         }, 80L)
                         val timeout = Runnable {

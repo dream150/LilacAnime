@@ -5,14 +5,11 @@ import android.os.Handler
 import android.os.Looper
 import android.util.Log
 import android.webkit.WebView
-import androidx.webkit.WebViewCompat
-import androidx.webkit.WebViewFeature
 import org.json.JSONObject
 import java.net.URLEncoder
 import java.nio.charset.StandardCharsets
 import java.security.MessageDigest
 import java.util.Base64
-import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * Re:ANIME -> FlixCloud resolver built directly from the current FlixCloud HAR flow.
@@ -27,7 +24,6 @@ import java.util.concurrent.atomic.AtomicInteger
  */
 object ReAnimeFlixCloud {
     private const val TAG = "ReAnimeFlixCloud"
-    private val bridgeSequence = AtomicInteger()
 
     /** 2026-11: reanime.to -> reanime.cz 이전. /api/flix 는 두 도메인 모두 응답한다. */
     private const val REANIME = "https://reanime.cz"
@@ -151,56 +147,18 @@ object ReAnimeFlixCloud {
     /** Load the FlixCloud page and run the exact crypto bootstrap in the page itself. */
     fun bootstrap(view: WebView, flixUrl: String, onResult: (Result?, String?) -> Unit) {
         val prepared = prepareUrl(flixUrl)
-        if (!WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER) ||
-            !WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
-            onResult(null, "WebView frame scripting unavailable")
-            return
+        var injected = false
+        view.webViewClient = object : android.webkit.WebViewClient() {
+            override fun onPageFinished(v: WebView?, url: String?) {
+                super.onPageFinished(v, url)
+                Log.d(TAG, "PAGE_FINISHED url=$url")
+                if (!injected && url?.contains("flixcloud.cc", true) == true) {
+                    injected = true
+                    injectBootstrap(v ?: view, prepared, onResult)
+                }
+            }
         }
-        var completed = false
-        val handler = Handler(Looper.getMainLooper())
-        fun finish(result: Result?, error: String?) {
-            if (completed) return
-            completed = true
-            handler.removeCallbacksAndMessages(null)
-            onResult(result, error)
-        }
-        val origins = setOf("https://flixcloud.cc", "https://www.flixcloud.cc")
-        val bridgeName = "LilacFlixBridge${bridgeSequence.incrementAndGet()}"
-        WebViewCompat.addWebMessageListener(view, bridgeName, origins) { _, message, sourceOrigin, _, _ ->
-            if (completed || sourceOrigin.host !in setOf("flixcloud.cc", "www.flixcloud.cc")) return@addWebMessageListener
-            val parsed = runCatching {
-                val payload = JSONObject(message.data.orEmpty())
-                if (!payload.optBoolean("ok")) return@runCatching null to payload.optString("error")
-                val m3u8 = payload.optString("m3u8")
-                val pk = payload.optString("pk")
-                if (m3u8.isBlank() || pk.isBlank()) null to "incomplete FlixCloud result"
-                else Result(m3u8, pk, prepared,
-                    "User-Agent: ${view.settings.userAgentString}\nReferer: https://flixcloud.cc/\nOrigin: https://flixcloud.cc") to null
-            }.getOrElse { null to it.message }
-            finish(parsed.first, parsed.second)
-        }
-        val frameScript = """
-            document.addEventListener('DOMContentLoaded', function() {
-                $SCRIPT
-                var checks = 0;
-                var timer = setInterval(function() {
-                    var result = window.__lilacReAnimeFlixResult;
-                    if (result) { clearInterval(timer); $bridgeName.postMessage(result); }
-                    else if (++checks >= 300) { clearInterval(timer); $bridgeName.postMessage(JSON.stringify({ok:false,error:'bootstrap timeout'})); }
-                }, 200);
-            }, {once:true});
-        """.trimIndent()
-        WebViewCompat.addDocumentStartJavaScript(view, frameScript, origins)
-        handler.postDelayed({ finish(null, "FlixCloud frame timeout") }, 65_000)
-        // FlixCloud rejects its player when loaded as a top-level document. Re:Anime
-        // embeds it under a same-origin page, so provide the same frame context here.
-        val source = prepared.replace("&", "&amp;").replace("\"", "&quot;")
-        val html = """
-            <!doctype html><html><head><meta name="referrer" content="origin">
-            <style>html,body{margin:0;height:100%;background:#000}iframe{border:0;width:100%;height:100%}</style>
-            </head><body><iframe src="$source" allow="autoplay; fullscreen; encrypted-media" allowfullscreen></iframe></body></html>
-        """.trimIndent()
-        view.loadDataWithBaseURL("$REANIME/", html, "text/html", "UTF-8", null)
+        view.loadUrl(prepared, mapOf("Referer" to "$REANIME/"))
     }
 
     /** JS copied from the HAR's current FlixCloud crypto path, with no player UI dependency. */
@@ -211,7 +169,7 @@ object ReAnimeFlixCloud {
   window.__lilacReAnimeFlixResult='';
   const fail=(e)=>{window.__lilacReAnimeFlixResult=JSON.stringify({ok:false,error:String(e&&e.message||e)});console.error('[LilacFlix] '+String(e&&e.stack||e));};
   const esc=s=>String(s).replace(/[.*+?^${'$'}()|[\]\\]/g,'\\${'$'}&');
-  const get=(html,key)=>{const m=html.match(new RegExp('"?'+esc(key)+'"?\\s*:\\s*"([^"]*)"'));return m?m[1]:null};
+  const get=(html,key)=>{const m=html.match(new RegExp('(?:["\\']?)'+esc(key)+'(?:["\\']?)\\s*:\\s*["\\']([^"\\']*)["\\']'));return m?m[1]:null};
   const b64=s=>{const x=atob(String(s).replace(/-/g,'+').replace(/_/g,'/'));const a=new Uint8Array(x.length);for(let i=0;i<x.length;i++)a[i]=x.charCodeAt(i);return a};
   const b64s=a=>{let s='';for(let i=0;i<a.length;i+=0x8000)s+=String.fromCharCode.apply(null,a.subarray(i,Math.min(i+0x8000,a.length)));return btoa(s)};
   const sha=async s=>{const d=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(s));return Array.from(new Uint8Array(d)).map(x=>x.toString(16).padStart(2,'0')).join('')};

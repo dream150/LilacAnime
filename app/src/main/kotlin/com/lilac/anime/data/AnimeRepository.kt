@@ -17,7 +17,6 @@ import kotlinx.coroutines.withContext
 
 class AnimeRepository {
     private val linkkfApi = LinkkfApiClient()
-    private val linkaniApi = LinkaniApiClient()
     private val animenosubClient = AnimenosubHttpClient()
     private val reAnimeClient = ReAnimeClient()
     private val reAnimeHarClient = ReAnimeHarClient()
@@ -36,7 +35,6 @@ class AnimeRepository {
         return when (source) {
             "miruro" -> withContext(Dispatchers.IO) { miruroClient.catalog().first }
             "ohli24" -> withContext(Dispatchers.IO) { ohli24Client.catalog(1) }
-            "linkani" -> withContext(Dispatchers.IO) { linkaniApi.getHome(page = 1, limit = 12) }
             "animenosub" -> {
                 val document = animenosubClient.getDocument(ANIMENOSUB_BASE_URL, ANIMENOSUB_BASE_URL + "/")
                 AnimenosubParser.parseAnimeList(document)
@@ -252,8 +250,7 @@ class AnimeRepository {
                 if (items != null) return@repeat
                 try {
                     android.util.Log.d("LinkkfAPI", "CATALOG_REQUEST page=$page limit=12 attempt=${attempt + 1}")
-                    items = if (source == "linkani") linkaniApi.getHome(page = page, limit = 12)
-                        else linkkfApi.getHome(page = page, limit = 12)
+                    items = linkkfApi.getHome(page = page, limit = 12)
                     android.util.Log.d("LinkkfAPI", "CATALOG_PAGE page=$page size=${items?.size ?: 0}")
                 } catch (e: Exception) {
                     android.util.Log.e("LinkkfAPI", "CATALOG_FAILED page=$page attempt=${attempt + 1}", e)
@@ -406,7 +403,6 @@ class AnimeRepository {
                 AnimenosubParser.parseAnimeList(document)
             }
             "linkkf" -> withContext(Dispatchers.IO) { linkkfApi.search(trimmed) }
-            "linkani" -> withContext(Dispatchers.IO) { linkaniApi.search(trimmed) }
             else -> emptyList()
         }
     }
@@ -414,7 +410,6 @@ class AnimeRepository {
     suspend fun getAnimeDetail(anime: Anime, source: String = "linkkf"): Anime {
         if (source == "miruro") return withContext(Dispatchers.IO) { miruroClient.detail(anime) }
         if (source == "ohli24") return withContext(Dispatchers.IO) { ohli24Client.detail(anime) }
-        if (source == "linkani") return withContext(Dispatchers.IO) { linkaniApi.getAnime(anime.id) ?: anime }
         if (source == "reanime") {
             val detailUrl = anime.detailUrl.trim().ifBlank {
                 anime.id.removePrefix("reanime:").trim('/').let { "$REANIME_BASE_URL/anime/$it" }
@@ -493,7 +488,6 @@ class AnimeRepository {
     suspend fun getEpisodes(anime: Anime, source: String = "linkkf"): List<Episode> {
         if (source == "miruro") return anime.episodes.ifEmpty { withContext(Dispatchers.IO) { miruroClient.detail(anime).episodes } }
         if (source == "ohli24") return anime.episodes.ifEmpty { withContext(Dispatchers.IO) { ohli24Client.detail(anime).episodes } }
-        if (source == "linkani") return anime.episodes.ifEmpty { withContext(Dispatchers.IO) { linkaniApi.getEpisodes(anime.id) } }
         if (source == "reanime") {
             val slug = anime.detailUrl.substringAfter("/anime/").substringBefore("/").trim()
                 .ifBlank { anime.id.removePrefix("reanime:").trim('/') }

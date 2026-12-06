@@ -2,8 +2,3 @@
 /app/build/
 *.apk
 *.aab
-/.release-signing/
-/local.properties
-/.gradle/
-/.idea/
-/.kotlin/

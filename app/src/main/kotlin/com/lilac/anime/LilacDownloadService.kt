@@ -116,7 +116,7 @@ class LilacDownloadService : Service() {
         val requestedSubtitleReferer = intent.getStringExtra(EXTRA_SUBTITLE_REFERER)
         val flixCloudPk = intent.getStringExtra(EXTRA_FLIX_PK)
         val streamHeaders = intent.getStringExtra(EXTRA_STREAM_HEADERS)
-        val videoSource = intent.getStringExtra(EXTRA_VIDEO_SOURCE)?.takeIf { it in setOf("linkkf", "linkani", "animenosub", "reanime", "miruro", "ohli24") } ?: MpvOfflineStore.findStatus(applicationContext, "$animeId::$episodeId")?.videoSource ?: "linkkf"
+        val videoSource = intent.getStringExtra(EXTRA_VIDEO_SOURCE)?.takeIf { it in setOf("linkkf", "animenosub", "reanime", "miruro", "ohli24") } ?: MpvOfflineStore.findStatus(applicationContext, "$animeId::$episodeId")?.videoSource ?: "linkkf"
         val episodeNumber = intent.getIntExtra(EXTRA_EPISODE_NUMBER, 0)
         val episodeKey = intent.getStringExtra(EXTRA_EPISODE_KEY) ?: episodeNumber.toString()
         val key = "$animeId::$episodeId"

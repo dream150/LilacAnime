@@ -86,25 +86,6 @@ object OfflineStore {
     suspend fun getPlayerSettings(context: Context): PlayerSettings = withContext(Dispatchers.IO) {
         val prefs = context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
 
-        // Earlier Android releases named the linkani.tv source "linkkf". Keep the
-        // user's selected site when the two desktop sources become separate.
-        val savedSource = prefs.getString("pref_video_source", "reanime") ?: "reanime"
-        val selectedSource = if (!prefs.getBoolean("migrated_linkani_source_split", false)) {
-            val migrated = if (savedSource == "linkkf") "linkani" else savedSource
-            prefs.edit().apply {
-                putString("pref_video_source", migrated)
-                prefs.getString("cached_anime_list_linkkf", null)?.let {
-                    putString("cached_anime_list_linkani", it)
-                    putLong("cached_anime_list_time_linkani", prefs.getLong("cached_anime_list_time_linkkf", 0L))
-                }
-                remove("cached_anime_list_linkkf")
-                remove("cached_anime_list_time_linkkf")
-                putBoolean("migrated_linkani_source_split", true)
-                apply()
-            }
-            migrated
-        } else savedSource
-
         // Older Csora builds temporarily applied a global +1000ms offset. That
         // offset was stored in the normal player preference, so clear only that
         // one legacy value once and then leave all future user adjustments alone.
@@ -125,8 +106,8 @@ object OfflineStore {
 
         PlayerSettings(
             defaultQuality = prefs.getString("pref_default_quality", "1080p") ?: "1080p",
-            videoSourcePreference = selectedSource
-                .takeIf { it in setOf("linkkf", "linkani", "animenosub", "reanime", "miruro", "ohli24") } ?: "reanime",
+            videoSourcePreference = prefs.getString("pref_video_source", "linkkf")
+                ?.takeIf { it in setOf("linkkf", "animenosub", "reanime", "miruro", "ohli24") } ?: "linkkf",
             subtitleFont = prefs.getString("pref_subtitle_font", "기본체") ?: "기본체",
             subtitleSize = prefs.getFloat("pref_subtitle_size", 100f),
             textColor = prefs.getInt("pref_text_color", android.graphics.Color.WHITE),
