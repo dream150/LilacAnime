@@ -644,8 +644,13 @@ fun PlayerScreen(
         watermarkLearnJob?.cancel()
         watermarkLearnJob = playerScope.launch {
             watermarkLearnProgress = 0 to 0
-            val result = engine.learnWatermarkMask(72) { frames, dark -> watermarkLearnProgress = frames to dark }
-            watermarkLearnProgress = null
+            // try/finally: on 취소 the job is cancelled and the CancellationException
+            // skips the rest of this block, which used to leave the dialog up forever.
+            val result = try {
+                engine.learnWatermarkMask(72) { frames, dark -> watermarkLearnProgress = frames to dark }
+            } finally {
+                watermarkLearnProgress = null
+            }
             withContext(kotlinx.coroutines.Dispatchers.Main) {
                 result.onSuccess { r ->
                     watermarkShaderPresent = engine.hasWatermarkShader()
