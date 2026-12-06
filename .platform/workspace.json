@@ -12,11 +12,6 @@
           "id": "app",
           "name": "app",
           "dir": "app"
-        },
-        {
-          "id": "desktopApp",
-          "name": "desktopApp",
-          "dir": "desktopApp"
         }
       ],
       "libraries": []
