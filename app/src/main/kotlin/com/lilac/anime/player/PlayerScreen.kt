@@ -243,6 +243,9 @@ fun PlayerScreen(
 
     var loading by remember { mutableStateOf(true) }
     var error by remember { mutableStateOf<String?>(null) }
+    // 스트림 로드 실패(만료 토큰/403/네트워크) 시 fresh watch 페이지로 1회 재시도.
+    // LaunchedEffect 키에 포함되어 전체 해석-로드 과정을 다시 돈다.
+    var resolveRetryAttempt by remember { mutableStateOf(0) }
     // Some Android TV boxes report UI_MODE_TYPE_NORMAL even when they are
     // running a Leanback/TV launcher. Detect both signals so the TV player UI
     // is not silently replaced by the mobile layout on those devices.
@@ -1196,11 +1199,31 @@ fun PlayerScreen(
     }
 
 
+    // mpv 가 스트림을 아예 열지 못한 경우(FILE_LOADED 없이 END_FILE): 과거엔 아무
+    // 신호 없이 멈춰 있었다. 1회는 새 토큰(=watch 페이지 재해석)으로 재시도하고,
+    // 그래도 실패하면 사용자에게 안내한다.
+    LaunchedEffect(engine, currentEpisode.id) {
+        var retriedForThisEpisode = false
+        engine.fileLoadFailedEvents.collect { failedGeneration ->
+            if (offlinePlaybackActive) return@collect
+            if (!retriedForThisEpisode && streamUrl != null && !subtitleSelectionOpen) {
+                retriedForThisEpisode = true
+                Log.w("MpvEpisode", "FILE_LOAD_FAILED_COLLECTED generation=$failedGeneration retrying with fresh resolution episode=${currentEpisode.displayNumber}")
+                loading = true
+                error = null
+                resolveRetryAttempt += 1
+            } else {
+                loading = false
+                error = "영상 재생에 실패했습니다. 스트림 주소가 만료되었거나 네트워크/서버 문제입니다.\n잠시 후 다시 시도하거나 설정에서 다른 화질/영상 소스를 선택해 주세요."
+            }
+        }
+    }
+
     // Resolve playback in three distinct paths:
     // 1) a completed mpv-native offline file is used directly;
     // 2) Re:ANIME is resolved by the hidden WebView + FlixCloud decrypting proxy;
     // 3) LinkKF keeps its direct resolver path.
-    LaunchedEffect(currentEpisode.id, currentEpisode.videoUrl, playbackGeneration) {
+    LaunchedEffect(currentEpisode.id, currentEpisode.videoUrl, playbackGeneration, resolveRetryAttempt) {
         val generation = playbackGeneration
         val requestedEpisodeId = currentEpisode.id
         val requestedEpisodeNumber = currentEpisode.number
@@ -1336,6 +1359,7 @@ fun PlayerScreen(
         resolvedVideoPageUrl = currentEpisode.videoUrl
 
         val episodeForResolve = currentEpisode
+        var resolveThrowable: Throwable? = null
         val resolved = withContext(Dispatchers.Main.immediate) {
             runCatching {
                 when (source) {
@@ -1345,6 +1369,7 @@ fun PlayerScreen(
                 }
             }
                 .onFailure {
+                    resolveThrowable = it
                     Log.e("PlayerResolve", "RESOLVE_FAILED episode=${episodeForResolve.displayNumber}", it)
                 }
                 .getOrNull()
@@ -1358,7 +1383,14 @@ fun PlayerScreen(
 
         if (resolved?.m3u8Url.isNullOrBlank()) {
             loading = false
-            error = "영상 스트림을 찾지 못했습니다."
+            val resolverDetail = resolved?.error
+                ?: resolveThrowable?.let { it.message ?: it.javaClass.simpleName }
+            error = if (resolverDetail.isNullOrBlank()) {
+                "영상 스트림을 찾지 못했습니다."
+            } else {
+                // 해석 실패 원인을 그대로 보여 준다(사이트 장애/인증서/Cloudflare 등).
+                "영상 스트림을 찾지 못했습니다.\n$resolverDetail"
+            }
             return@LaunchedEffect
         }
 
@@ -1439,7 +1471,7 @@ fun PlayerScreen(
                         vttUrl = subtitleToFetch,
                         episodeKey = currentEpisode.id,
                         referer = resolved.subtitleReferer ?: resolved.referer,
-                        source = vm.playerSettings.videoSourcePreference.takeIf { it in setOf("linkkf", "animenosub", "reanime", "miruro", "ohli24") } ?: "linkkf"
+                        source = vm.playerSettings.videoSourcePreference.takeIf { it in setOf("linkkf", "linkani", "animenosub", "reanime", "miruro", "ohli24") } ?: "linkkf"
                     )
                 }.getOrNull()
                 if (!downloaded.isNullOrBlank() && File(downloaded).isFile) {

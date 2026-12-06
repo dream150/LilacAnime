@@ -41,6 +41,7 @@ class MpvPlayerEngine(private val context: Context) {
         const val STATE_BUFFERING = 2
         const val STATE_READY = 3
         const val STATE_ENDED = 4
+        const val STATE_ERROR = 5
         private const val TAG = "LilacMpv"
         // 진단용: true로 바꾸면 delogo 대신 선택 영역에 빨간 반투명 박스를 그립니다.
         // 박스가 보이면 vf 파이프라인은 정상이고, 안 보이면 필터가 렌더링에 반영되지 않는 겁니다.
@@ -157,6 +158,18 @@ class MpvPlayerEngine(private val context: Context) {
     private val _playbackEndedEvents = MutableSharedFlow<Long>(extraBufferCapacity = 8)
     val playbackEndedEvents: SharedFlow<Long> = _playbackEndedEvents
 
+    /**
+     * 스트림이 열리지도 못하고 끝난 경우(403/404/만료 토큰/SSL 오류)의 신호.
+     * mpv 는 이를 END_FILE 로만 알리고, 앱쪽에서는 정상 종료와 구분되지 않아
+     * 아무 오류 없이 검은 화면에 멈추는 "재생 안 됨" 증상이 되었다.
+     * 값 = 실패한 loadGeneration. (PlayerScreen 에서 1회 재시도 후 오류 표시)
+     */
+    private val _fileLoadFailedEvents = MutableSharedFlow<Long>(extraBufferCapacity = 8)
+    val fileLoadFailedEvents: SharedFlow<Long> = _fileLoadFailedEvents
+
+    /** FILE_LOADED 를 한 번이라이 받았는가(정상 종료 vs 로드 실패 구분). load() 마다 리셋. */
+    @Volatile private var fileLoadedForCurrentLoad = false
+
     @Volatile
     private var completionSignalledGeneration: Long = -1L
 
@@ -253,10 +266,12 @@ class MpvPlayerEngine(private val context: Context) {
                     // while replacing the previous media belongs to the replacement,
                     // not to autoplay for the newly selected episode.
                     suppressEndFileUntilStartFile = false
+                    fileLoadedForCurrentLoad = false
                     playbackState = STATE_BUFFERING
                     isPlaying = false
                 }
                 MpvEvent.MPV_EVENT_FILE_LOADED -> {
+                    fileLoadedForCurrentLoad = true
                     loadedLoadGeneration = loadGeneration
                     playbackState = STATE_READY
                     // Start only after libmpv has actually opened the new media.
@@ -287,6 +302,19 @@ class MpvPlayerEngine(private val context: Context) {
                 MpvEvent.MPV_EVENT_END_FILE -> {
                     if (suppressEndFileUntilStartFile) {
                         Log.d(TAG, "END_FILE_SUPPRESSED_FOR_MEDIA_REPLACEMENT")
+                    } else if (!fileLoadedForCurrentLoad) {
+                        // 한 프레임도 디코딩하지 못하고 끝남 = 스트림 자체를 못 연 경우.
+                        // 정상 종료로 취급하지 않는다(자동재생/완료 처리 금지).
+                        endFileEventGeneration++
+                        val failedGeneration = activeLoadGeneration
+                        Log.e(
+                            TAG,
+                            "FILE_LOAD_FAILED generation=$failedGeneration loadGeneration=$loadGeneration " +
+                                "reason=${runCatching { mpv.getPropertyString("file-error") }.getOrNull() ?: "<unknown>"}"
+                        )
+                        playbackState = STATE_ERROR
+                        isPlaying = false
+                        _fileLoadFailedEvents.tryEmit(failedGeneration)
                     } else {
                         endFileEventGeneration++
                         Log.d(
@@ -1735,6 +1763,7 @@ vec4 hook() {
         loadGeneration++
         activeLoadGeneration = loadGeneration
         completionSignalledGeneration = -1L
+        fileLoadedForCurrentLoad = false
         // loadfile ... replace is atomic from mpv's point of view and avoids the
         // extra stop -> END_FILE -> load race that made episode navigation pause.
         pendingSubtitlePath = null

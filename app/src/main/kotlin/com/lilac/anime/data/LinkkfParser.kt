@@ -2,6 +2,7 @@ package com.lilac.anime.data
 
 import com.lilac.anime.Anime
 import com.lilac.anime.Episode
+import org.json.JSONObject
 import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
 import java.net.URLDecoder
@@ -157,6 +158,13 @@ object LinkkfParser {
 
     fun parseDubEpisodes(document: Document, anime: Anime): List<Episode> = emptyList()
 
+    /** optString 은 JSON null 을 문자열 "null" 로 반환한다(Android org.json 참고).
+     *  player_aaaa 의 subtitle_url 은 자막이 없는 회차에서 실제 null 이므로 별도 가드. */
+    private fun JSONObject.optStringOrNull(key: String): String? {
+        if (isNull(key)) return null
+        return optString(key).trim().ifBlank { null }
+    }
+
     fun parseWatch(document: Document): WatchData? {
         val script = document.select("script").firstOrNull {
             it.data().contains("player_aaaa")
@@ -200,11 +208,11 @@ object LinkkfParser {
         val obj = runCatching { org.json.JSONObject(jsonText) }.getOrNull() ?: return null
 
         return WatchData(
-            streamUrl = obj.optString("actual_url").ifBlank { obj.optString("url") }.trim().ifBlank { null },
-            nextStreamUrl = obj.optString("url_next").trim().ifBlank { null },
-            previousPage = obj.optString("link_pre").trim().ifBlank { null },
-            nextPage = obj.optString("link_next").trim().ifBlank { null },
-            subtitleUrl = obj.optString("subtitle_url").trim().ifBlank { null },
+            streamUrl = obj.optStringOrNull("actual_url") ?: obj.optStringOrNull("url"),
+            nextStreamUrl = obj.optStringOrNull("url_next"),
+            previousPage = obj.optStringOrNull("link_pre"),
+            nextPage = obj.optStringOrNull("link_next"),
+            subtitleUrl = obj.optStringOrNull("subtitle_url"),
             title = obj.optJSONObject("vod_data")?.optString("vod_name").orEmpty()
         )
     }

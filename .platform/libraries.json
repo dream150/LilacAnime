@@ -818,6 +818,16 @@
       ]
     },
     {
+      "name": "androidx.webkit:webkit:1.18.0@module:app",
+      "kind": "AAR",
+      "classes": [
+        "/storage/emulated/0/Android/data/com.tyron.code/files/codeassist/.platform/caches/resolved-deps/androidx/webkit/webkit/1.18.0/webkit-1.18.0-exploded/classes.jar"
+      ],
+      "sources": [
+        "/storage/emulated/0/Android/data/com.tyron.code/files/codeassist/.platform/caches/resolved-deps/androidx/webkit/webkit/1.18.0/webkit-1.18.0-sources.jar"
+      ]
+    },
+    {
       "name": "androidx.work:work-runtime-ktx:2.10.2",
       "kind": "AAR",
       "classes": [

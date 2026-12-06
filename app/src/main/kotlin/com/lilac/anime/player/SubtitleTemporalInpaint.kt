@@ -144,9 +144,11 @@ object SubtitleTemporalInpaint {
         val sc = max(h / 1080f, 0.5f)
         val rx = (120 * sc).roundToInt().coerceIn(24, 200)
         val ry = (10 * sc).roundToInt().coerceIn(2, 24)
+        val ryw = max(ry, (28 * sc).roundToInt())
+        val nsc = 9
         val kw = 2 * rx + 1
         val rm = ceil((style?.rayMax ?: 10f) * sc).toInt().coerceIn(4, 16)
-        val rd = max(2, (2 * sc).roundToInt())
+        val rd = max(3, (3 * sc).roundToInt())
         val tmkH = nsl * hbh
 
         val padRect = 0.012f
@@ -185,11 +187,33 @@ const float FHB = float(HB);
 const vec2 TS = vec2(float(W), float(H + NS * HB));
 const vec2 TMK_SZ = vec2(float(WH), float(NSL * HBH));
 const vec2 TPR_SZ = vec2(float(W), float(2 * NSL));
-const vec2 TSC_SZ = vec2(float(KW), float(2 * NSL));
+const int NSC = $nsc;     // 스케일(줌) 탭 수. 중심 인덱스 4 = s 1.0.
+const vec2 TSC_SZ = vec2(float(KW * NSC), float(2 * NSL));
+const int RYW = $ryw;    // y 시프트 탐색 반폭(RY 보다 넓게: 줌 성분 흡수)
+const vec2 TMV_SZ = vec2(float(NSL), 2.0);
+const vec2 WARP_C = vec2(FW * 0.5, FH * 0.5 - float(Y0));
+float scaleAt(int i) {
+    if (i <= 0) return 0.880;
+    if (i == 1) return 0.920;
+    if (i == 2) return 0.960;
+    if (i == 3) return 0.980;
+    if (i == 4) return 1.000;
+    if (i == 5) return 1.020;
+    if (i == 6) return 1.040;
+    if (i == 7) return 1.080;
+    return 1.120;
+}
+// 밴드 좌표 q 를 슬롯 프레임 좌표(스케일 s 로 줌 보정)로 변환.
+// 카메라가 줌인(s>1)이면 과거 프레임의 내용은 화면 중심 쪽에 모여 있으므로
+// 현재 위치 q 에 대응하는 과거 위치는 WARP_C + (q - WARP_C)/s 이다.
+vec2 warpPt(vec2 q, float s) { return WARP_C + (q - WARP_C) / s; }
 const float R1 = ${f(7f * sc)};
 const float R2 = ${f(14f * sc)};
 const float FILL_LUM = 0.66;
 const float FILL_CHROMA = 0.18;
+const float BG_RISE = 0.10;   // 시간배경보다 이만큼 밝으면 글자 채움(안티앨리어싱 헤일로)
+const float BG_DROP = 0.14;   // 시간배경보다 이만큼 어두우면 글자 윤곽/그림자
+const float BG_CHROMA = 0.28; // 시간배경 대비 판정에 허용할 채도
 const float EDGE_LUM = ${f(style?.edgeLum ?: 0.28f)};
 const float EDGE_CHROMA = ${f(style?.edgeChroma ?: 0.20f)};
 const bool NEED_OUTLINE = ${if (strictOutline) "true" else "false"};
@@ -226,15 +250,15 @@ float holeNN(int s, vec2 q) {
 }
 float zoneA(vec2 q) {
     float a = holeLin(0, q);
-    a += holeLin(0, q + vec2(3.0, 0.0)) + holeLin(0, q - vec2(3.0, 0.0));
-    a += holeLin(0, q + vec2(0.0, 3.0)) + holeLin(0, q - vec2(0.0, 3.0));
-    return smoothstep(0.3, 0.8, a * 0.2);
+    a += holeLin(0, q + vec2(2.0, 0.0)) + holeLin(0, q - vec2(2.0, 0.0));
+    a += holeLin(0, q + vec2(0.0, 2.0)) + holeLin(0, q - vec2(0.0, 2.0));
+    return smoothstep(0.45, 0.72, a * 0.2);
 }
 float holeFeather(vec2 q) {
     float a = holeLin(0, q);
-    a += holeLin(0, q + vec2(3.0, 0.0)) + holeLin(0, q - vec2(3.0, 0.0));
-    a += holeLin(0, q + vec2(0.0, 3.0)) + holeLin(0, q - vec2(0.0, 3.0));
-    return clamp(a * 0.2 * 1.25, 0.0, 1.0);
+    a += holeLin(0, q + vec2(2.0, 0.0)) + holeLin(0, q - vec2(2.0, 0.0));
+    a += holeLin(0, q + vec2(0.0, 2.0)) + holeLin(0, q - vec2(0.0, 2.0));
+    return clamp(a * 0.2 * 1.35, 0.0, 1.0);
 }
 """
         val hdr = { name: String, binds: String, save: String?, ww: Int, hh: Int, desc: String ->
@@ -243,6 +267,16 @@ float holeFeather(vec2 q) {
                 append(binds)
                 if (save != null) append("//!SAVE $save\n")
                 append("//!WIDTH $ww\n//!HEIGHT $hh\n")
+                // mpv 의 pass_hook 은 패스의 유효 컴포넌트 수(comps)가 3이면(알파 없는 RGB 영상)
+                // hook() 뒤에 color.a = 1.0 을 강제로 덧붙인다(skip_unused). 이 셰이더는
+                // TSP.a(지우기 알파), TFL.a(품질), TLR.a(known 플래그), TN*.a(색 보정량),
+                // TMV.a(청정도) 등 중간 텍스처의 알파 채널에 실제 데이터를 저장하므로
+                // 알파가 1.0 으로 덮어 써지면 (1) 지워질 영역이 밴드 전체로 퍼지고
+                // (2) 패치 매칭/시간 채움 품질 데이터가 깨진다. //!COMPONENTS 4 를
+                // 선언해 4 컴포넌트를 모두 셰이더 출력 그대로 저장시킨다.
+                // (MAIN 훅의 max_output_components 는 4 라 제한에 걸리지 않는다.
+                //  중간 텍스처의 부동소수 저장은 fbo-format=rgba16f 로 보장된다.)
+                append("//!COMPONENTS 4\n")
                 append("//!DESC subtitle temporal $desc\n\n")
             }
         }
@@ -278,28 +312,51 @@ float tmxAt(int s, ivec2 q) {
         // 1) classify
         sb.append(hdr("", "", "TMK", wh, tmkH, "1/11 classify"))
         sb.append(common).append(hookedHelpers).append("""
-vec2 classify(vec3 c) {
+vec2 classifyBG(vec3 c, float bgMin) {
     float l = lum(c);
     float ch = chroma(c);
     float fl = (l > FILL_LUM && ch < FILL_CHROMA) ? 1.0 : 0.0;
     if (USE_PICK) {
         vec3 dc = c - PICK_RGB;
         fl = (dot(dc, dc) < PICK_TOL * PICK_TOL) ? 1.0 : 0.0;
+    } else if (fl < 0.5 && bgMin < 0.85 && l > bgMin + BG_RISE && ch < BG_CHROMA) {
+        // 안티앨리어싱 헤일로 / 연한 채움: 시간배경보다 밝은 픽셀
+        fl = 1.0;
     }
     float o = (l < EDGE_LUM && ch < EDGE_CHROMA) ? 1.0 : 0.0;
+    if (o < 0.5 && bgMin > 0.06 && bgMin - l > BG_DROP && ch < BG_CHROMA) {
+        // 부드러운 윤곽 / 그림자: 시간배경보다 어두운 픽셀
+        o = 1.0;
+    }
     return vec2(fl, o);
 }
+
+bool magentaPx(vec3 c) { return (c.r > 0.7 && c.b > 0.7 && c.g < 0.35); }
 
 vec4 hook() {
     $frag
     vec2 b = vec2(float(p.x * 2), float(p.y * 2));
     vec2 nrm = vec2((b.x + 1.0) / FW, (float(Y0) + b.y + 1.0) / FH);
     if (!inBandEx(nrm)) return vec4(0.0, 0.0, 0.0, 1.0);
+    // 시간배경 참조: 이 띠 텍셀 위치의 모든 슬롯 중 가장 어두운(마젠타 제외) 색.
+    // 자막 글리프는 수초 안에 사라지므로 약 2초 분량 참조 프레임의 최소값이
+    // 실제 배경의 근사가 된다. 이 임계값이 절대 임계값(FILL_LUM)이 놓치는
+    // 안티앨리어싱 가장자리/연한 자막까지 잡아낸다.
+    float bgMin = 1.0;
+    for (int s2 = 0; s2 < NSL; s2++) {
+        for (int j = 0; j < 4; j++) {
+            int jy = j / 2;
+            int jx = j - 2 * jy;
+            vec3 c2 = bandRGB(s2, b + vec2(float(jx), float(jy)));
+            if (magentaPx(c2)) continue;
+            bgMin = min(bgMin, lum(c2));
+        }
+    }
     vec2 v = vec2(0.0);
     for (int j = 0; j < 4; j++) {
         int jy = j / 2;
         int jx = j - 2 * jy;
-        v = max(v, classify(bandRGB(s, b + vec2(float(jx), float(jy)))));
+        v = max(v, classifyBG(bandRGB(s, b + vec2(float(jx), float(jy))), bgMin));
     }
     return vec4(v, 0.0, 1.0);
 }
@@ -348,7 +405,10 @@ vec4 hook() {
 vec4 hook() {
     $frag
     if (tmsAt(s, p) > 0.5) return vec4(1.0, 0.0, 0.0, 1.0);
-    if (tmkAt(s, p).y < 0.5) return vec4(0.0, 0.0, 0.0, 1.0);
+    vec2 cls = tmkAt(s, p);
+    // 윤곽선(o) 또는 채움 플래그(fl, 시간배경 대비 밝은 안티앨리어싱 헤일로 포함)
+    // 픽셀이 근처 스트로크에 붙어 있으면 지울 영역으로 자란다.
+    if (cls.y < 0.5 && cls.x < 0.5) return vec4(0.0, 0.0, 0.0, 1.0);
     for (int dy = -1; dy <= 1; dy++) {
         for (int dx = -1; dx <= 1; dx++) {
             if (dx == 0 && dy == 0) continue;
@@ -414,47 +474,56 @@ vec4 hook() {
 
 """)
 
-        // 7) shift scores
-        sb.append(hdr("", "//!BIND TPR\n", "TSC", kw, 2 * nsl, "7/11 shift scores"))
+        // 7) shift + scale scores (탭 9개: ±12% 줌 보정. x-프로파일은 2px 보폭)
+        sb.append(hdr("", "//!BIND TPR\n", "TSC", kw * nsc, 2 * nsl, "7/11 shift+scale scores"))
         sb.append(common).append("""
 vec2 tprAt(int x, int r) { return TPR_tex((vec2(float(x), float(r)) + 0.5) / TPR_SZ).rg; }
 
 vec4 hook() {
     ivec2 ip = ivec2(floor(HOOKED_pos * TSC_SZ));
     int row = ip.y;
-    int k = ip.x - RX;
+    int k = ip.x % KW - RX;
+    int si = ip.x / KW;
     if (row == 0 || row == NSL) return vec4(9.0, 0.0, 0.0, 1.0);
+    float scl = scaleAt(si);
     float acc = 0.0;
     float cnt = 0.0;
     if (row < NSL) {
-        for (int x = 0; x < W; x++) {
-            int xs = x + k;
+        float cx = FW * 0.5;
+        for (int x = 0; x < W; x += 2) {
+            int xs = int(floor(cx + (float(x) - cx) / scl + float(k) + 0.5));
             if (xs < 0 || xs >= W) continue;
             vec2 a = tprAt(x, 0);
             vec2 b = tprAt(xs, row);
             if (a.y > 0.5 && b.y > 0.5) { acc += abs(a.x - b.x); cnt += 1.0; }
         }
-        float sc = (cnt > 0.15 * FW) ? acc / cnt + 0.0002 * abs(float(k)) : 9.0;
+        // 스케일 프라이어: s=1(인덱스 4)이 명확히 더 나을 때만 줌을 쓴다.
+        // 주기적 질감(품 무늬)이 스케일 탭에 잘못 달라붙는 것을 막는다.
+        float prior = 0.00015 * abs(float(si - 4));
+        float sc = (cnt > 0.15 * FW) ? acc / cnt + 0.0002 * abs(float(k)) + prior : 9.0;
         return vec4(sc, 0.0, 0.0, 1.0);
     }
-    if (abs(k) > RY) return vec4(9.0, 0.0, 0.0, 1.0);
+    if (abs(k) > RYW) return vec4(9.0, 0.0, 0.0, 1.0);
+    float cy = FH * 0.5 - float(Y0);
     for (int y = 0; y < HB; y++) {
-        int ys = y + k;
+        int ys = int(floor(cy + (float(y) - cy) / scl + float(k) + 0.5));
         if (ys < 0 || ys >= HB) continue;
         vec2 a = tprAt(y, NSL);
         vec2 b = tprAt(ys, row);
         if (a.y > 0.5 && b.y > 0.5) { acc += abs(a.x - b.x); cnt += 1.0; }
     }
-    float sc2 = (cnt > 0.15 * FHB) ? acc / cnt + 0.0004 * abs(float(k)) : 9.0;
+    float prior2 = 0.00015 * abs(float(si - 4));
+    float sc2 = (cnt > 0.15 * FHB) ? acc / cnt + 0.0004 * abs(float(k)) + prior2 : 9.0;
     return vec4(sc2, 0.0, 0.0, 1.0);
 }
 
 """)
 
-        // 8) per-slot motion + confidence + clean fraction
-        sb.append(hdr("", "//!BIND TSC\n//!BIND TMH\n", "TMV", nsl, 1, "8/11 motion"))
+        // 8) per-slot motion + scale + confidence + clean fraction
+        // TMV 는 2행: 행0 = (bx, by, conf, cleanFrac), 행1 = (scale, 0, 0, 1)
+        sb.append(hdr("", "//!BIND TSC\n//!BIND TMH\n", "TMV", nsl, 2, "8/11 motion+scale"))
         sb.append(common).append(hookedHelpers).append(tmhHelpers).append("""
-float scAt(int row, int k) { return TSC_tex((vec2(float(k), float(row)) + 0.5) / TSC_SZ).r; }
+float scAt(int row, int k, int si) { return TSC_tex((vec2(float(si * KW + k + RX), float(row)) + 0.5) / TSC_SZ).r; }
 
 bool slotInvalid(int s) {
     vec3 c = vec3(0.0);
@@ -465,40 +534,100 @@ bool slotInvalid(int s) {
     return (c.r > 0.7 && c.b > 0.7 && c.g < 0.35);
 }
 
-// best shift over row `row` (k index range [k0, k1]); zero-shift preferred unless clearly better; sub-texel parabola
-vec2 bestShift(int row, int k0, int k1) {
+// (시프트 x 스케일) 선택.
+// x-프로파일(세로줄 평균)은 잔디 무늬 같은 주기 질감 때문에 절대값이 크고 스케일
+// 감별이 뭉툭하다. y-프로파일(가로줄 평균)은 매끈해서 스케일 판별이 낫다.
+// 두 행의 점수를 "각 행 최소값으로 나눈 비율"로 합산해 스케일을 고른다.
+// 감별이 안 되는 행은 비율이 전부 1 근처로 눌려서 자동으로 영향력이 낮아진다.
+// si=4(s=1) 에 프라이어(+0.08)를 둬 흔들림을 막고, 동률이면 s=1 을 유지한다.
+// 반환: xy = 선택된 스케일에서의 x 시프트 + x 점수, z = 같은 스케일의 y 점수, w = 스케일 탭.
+vec4 bestMotion(int rowx, int rowy) {
+    float bx0[9];
+    float by0[9];
+    for (int si = 0; si < NSC; si++) {
+        float b = 9.0;
+        for (int k = -RX; k <= RX; k++) {
+            float v = scAt(rowx, k, si);
+            if (v < b) b = v;
+        }
+        bx0[si] = b;
+        b = 9.0;
+        for (int k = -RYW; k <= RYW; k++) {
+            float v = scAt(rowy, k, si);
+            if (v < b) b = v;
+        }
+        by0[si] = b;
+    }
+    float minX = 9.0;
+    float minY = 9.0;
+    for (int si = 0; si < NSC; si++) {
+        minX = min(minX, bx0[si]);
+        minY = min(minY, by0[si]);
+    }
+    float bestT = 1e9;
+    int sib = 4;
+    for (int si = 0; si < NSC; si++) {
+        float t = bx0[si] / max(minX, 1e-6) + by0[si] / max(minY, 1e-6);
+        if (si != 4) t += 0.08;
+        if (t < bestT - 1e-6) { bestT = t; sib = si; }
+    }
+    // 선택된 스케일에서 x 시프트(포물선 서브픽셀 + 무이동 선호)
     float b = 9.0;
-    int kb = RX;
-    for (int k = k0; k <= k1; k++) {
-        float v = scAt(row, k);
+    int kb = 0;
+    for (int k = -RX; k <= RX; k++) {
+        float v = scAt(rowx, k, sib);
         if (v < b) { b = v; kb = k; }
     }
-    float s0 = scAt(row, RX);
-    if (kb != RX && b > 0.7 * s0 - 0.001) { kb = RX; b = s0; }
+    float s0 = scAt(rowx, 0, sib);
+    if (kb != 0 && b > 0.7 * s0 - 0.001) { kb = 0; b = s0; }
     float fr = 0.0;
-    if (b < 8.0 && kb > k0 && kb < k1) {
-        float a = scAt(row, kb - 1);
-        float c = scAt(row, kb + 1);
+    if (b < 8.0 && kb > -RX && kb < RX) {
+        float a = scAt(rowx, kb - 1, sib);
+        float c = scAt(rowx, kb + 1, sib);
         if (a < 8.0 && c < 8.0) {
             float den = a - 2.0 * b + c;
             if (den > 1e-6) fr = clamp(0.5 * (a - c) / den, -0.5, 0.5);
         }
     }
-    return vec2(b < 8.0 ? float(kb - RX) + fr : 0.0, b);
+    return vec4(b < 8.0 ? float(kb) + fr : 0.0, b, by0[sib], float(sib));
+}
+
+// 스케일 sib 로 고정하고 y 시프트만 찾는다.
+vec2 bestShiftY(int row, int sib) {
+    float b = 9.0;
+    int kb = 0;
+    for (int k = -RYW; k <= RYW; k++) {
+        float v = scAt(row, k, sib);
+        if (v < b) { b = v; kb = k; }
+    }
+    float s0 = scAt(row, 0, sib);
+    if (kb != 0 && b > 0.7 * s0 - 0.001) { kb = 0; b = s0; }
+    float fr = 0.0;
+    if (b < 8.0 && kb > -RYW && kb < RYW) {
+        float a = scAt(row, kb - 1, sib);
+        float c = scAt(row, kb + 1, sib);
+        if (a < 8.0 && c < 8.0) {
+            float den = a - 2.0 * b + c;
+            if (den > 1e-6) fr = clamp(0.5 * (a - c) / den, -0.5, 0.5);
+        }
+    }
+    return vec2(b < 8.0 ? float(kb) + fr : 0.0, b);
 }
 
 vec4 hook() {
     int s = int(floor(HOOKED_pos.x * float(NSL)));
     if (s <= 0) return vec4(0.0, 0.0, 1.0, 1.0);
     if (slotInvalid(s)) return vec4(0.0, 0.0, 0.0, -1.0);
-    vec2 bx = bestShift(s, 0, KW - 1);
-    vec2 by = bestShift(NSL + s, RX - RY, RX + RY);
+    vec4 bm = bestMotion(s, NSL + s);
+    vec2 bx = bm.xy;              // x 시프트 + x 점수
+    int sib = int(bm.w + 0.5);    // 선택된 스케일 탭
+    // y 시프트는 같은 스케일로 고정해 찾는다.
+    vec2 by = bestShiftY(NSL + s, sib);
     float conf;
     if (bx.y >= 8.0) {
         conf = 0.4;                      // not enough guard rows: assume a static background
     } else {
-        float resid = bx.y;
-        if (by.y < 8.0) resid = max(resid, by.y);
+        float resid = max(bx.y, min(bm.z, 8.0));
         conf = 1.0 - smoothstep(0.02, 0.08, resid);
     }
     float hole = 0.0;
@@ -509,7 +638,9 @@ vec4 hook() {
         }
     }
     float cleanFrac = 1.0 - hole / 72.0;
-    return vec4(bx.x, by.y < 8.0 ? by.x : 0.0, conf, cleanFrac);
+    int rowOut = int(floor(HOOKED_pos.y * 2.0));
+    if (rowOut == 0) return vec4(bx.x, by.y < 8.0 ? by.x : 0.0, conf, cleanFrac);
+    return vec4(scaleAt(sib), 0.0, 0.0, 1.0);
 }
 
 """)
@@ -520,7 +651,7 @@ vec4 hook() {
         sb.append(common).append(hookedHelpers).append("""
 vec4 hook() {
     $frag
-    vec4 mv = TMV_tex((vec2(float(s), 0.0) + 0.5) / vec2(float(NSL), 1.0));
+    vec4 mv = TMV_tex((vec2(float(s), 0.0) + 0.5) / TMV_SZ);
     if (s > 0 && mv.w < -0.5) return vec4(0.0);
     float hole = TMH_tex((vec2(p) + 0.5 + vec2(0.0, float(s * HBH))) / TMK_SZ).r;
     vec2 b = vec2(float(p.x * 2), float(p.y * 2));
@@ -580,13 +711,18 @@ vec4 hook() {
     float best = 9.0;
     vec2 bq = vec2(-1.0);
     float bd = 0.0;
+    // 반해상도 좌표에서의 워프 중심(전해상도 WARP_C 의 절반)
+    const vec2 WARP_H = WARP_C * 0.5;
     for (int s = 1; s < NSL; s++) {
-        vec4 mv = TMV_tex((vec2(float(s), 0.0) + 0.5) / vec2(float(NSL), 1.0));
+        vec4 mv = TMV_tex((vec2(float(s), 0.0) + 0.5) / TMV_SZ);
         if (mv.w < -0.5) continue;
+        float scl0 = TMV_tex((vec2(float(s), 1.0) + 0.5) / TMV_SZ).r;
+        if (scl0 < 0.5 || scl0 > 2.0) scl0 = 1.0;
+        vec2 tw = WARP_H + (vec2(t) - WARP_H) / scl0;
         for (int k = 0; k < 2; k++) {
             ivec2 sh = (k == 0) ? ivec2(int(floor(mv.x * 0.5 + 0.5)), int(floor(mv.y * 0.5 + 0.5))) : ivec2(0);
             if (k == 1 && sh == ivec2(0) && abs(mv.x) < 0.5 && abs(mv.y) < 0.5) continue;
-            ivec2 q = ivec2(t.x + sh.x, s * HBH + t.y + sh.y);
+            ivec2 q = ivec2(tw.x + float(sh.x), s * HBH + tw.y + float(sh.y));
             int ly = q.y - s * HBH;
             if (ly < 0 || ly >= HBH) continue;
             float d;
@@ -656,7 +792,35 @@ vec4 hook() {
         // temporal gather
         sb.append(hdr("", "//!BIND TMH\n//!BIND TMV\n", "TFL", w, hb, "9/11 temporal fill"))
         sb.append(common).append(hookedHelpers).append(tmhHelpers).append("""
-vec4 mvAt(int s) { return TMV_tex((vec2(float(s), 0.0) + 0.5) / vec2(float(NSL), 1.0)); }
+vec4 mvAt(int s) { return TMV_tex((vec2(float(s), 0.0) + 0.5) / TMV_SZ); }
+float tmvScale(int s) {
+    if (s <= 0) return 1.0;
+    float scl = TMV_tex((vec2(float(s), 1.0) + 0.5) / TMV_SZ).r;
+    return (scl < 0.5 || scl > 2.0) ? 1.0 : scl;
+}
+
+// 구멍 픽셀 p 에서 슬롯 s 를 (스케일 워프 + shift) 오프셋으로 샘플했을 때의 문맥 오차.
+// 구멍 주변의 깨끗한 픽셀 8곳(R1/R2 거리)을 비교한다.
+float ctxMSE(int s, vec2 p, float scl, vec2 shift, out vec3 dsum, out float cn) {
+    float mse = 0.0;
+    cn = 0.0;
+    dsum = vec3(0.0);
+    for (int i = 0; i < 8; i++) {
+        float ang = 0.7853982 * float(i);
+        float rr = (i - 2 * (i / 2) == 0) ? R1 : R2;
+        vec2 pt = p + vec2(cos(ang), sin(ang)) * rr;
+        if (pt.x < 0.0 || pt.x > FW - 1.0 || pt.y < 0.0 || pt.y > FHB - 1.0) continue;
+        if (holeLin(0, pt) > 0.02) continue;
+        vec2 qt = warpPt(pt, scl) + shift;
+        if (qt.x < 0.0 || qt.x > FW - 1.0 || qt.y < 0.0 || qt.y > FHB - 1.0) continue;
+        if (holeLin(s, qt) > 0.02) continue;
+        vec3 d = bandRGB(0, pt) - bandRGB(s, qt);
+        mse += dot(d, d) / 3.0;
+        dsum += d;
+        cn += 1.0;
+    }
+    return mse;
+}
 
 vec4 hook() {
     vec2 p = floor(HOOKED_pos * vec2(FW, FHB));
@@ -669,32 +833,88 @@ vec4 hook() {
     for (int s = 1; s < NSL; s++) {
         vec4 mv = mvAt(s);
         if (mv.z < 0.05) continue;
-        vec2 q = p + mv.xy;
-        if (q.x < 0.0 || q.x > FW - 1.0 || q.y < 0.0 || q.y > FHB - 1.0) continue;
-        if (holeLin(s, q) > 0.02) continue;
-        vec3 cs = bandRGB(s, q);
-        float mse = 0.0;
-        float cn = 0.0;
-        vec3 dsum = vec3(0.0);
-        for (int i = 0; i < 8; i++) {
-            float ang = 0.7853982 * float(i);
-            float rr = (i - 2 * (i / 2) == 0) ? R1 : R2;
-            vec2 pt = p + vec2(cos(ang), sin(ang)) * rr;
-            if (pt.x < 0.0 || pt.x > FW - 1.0 || pt.y < 0.0 || pt.y > FHB - 1.0) continue;
-            if (holeLin(0, pt) > 0.02) continue;
-            vec2 qt = pt + mv.xy;
-            if (qt.x < 0.0 || qt.x > FW - 1.0 || qt.y < 0.0 || qt.y > FHB - 1.0) continue;
-            if (holeLin(s, qt) > 0.02) continue;
-            vec3 d = bandRGB(0, pt) - bandRGB(s, qt);
-            mse += dot(d, d) / 3.0;
-            dsum += d;
-            cn += 1.0;
+        float scl = tmvScale(s);
+        // 국소 모션 정밀화: 전역(팬+줌) 추정은 밴드 전체의 평균일 뿐이다. 투영
+        // 프로파일이 잔디 같은 주기적 질감이나 움직이는 물체에 속아 수십 픽셀
+        // 어긋날 수 있으므로, 전역 워프 주변을 위계적(±1/±3/±7/±15)으로
+        // 탐색해 문맥이 가장 잘 맞는 오프셋을 고른다. (세로 방향 ±8px 도 탐색해
+        // 밴드 안을 세로로 움직이는 캐릭터 등 국소 움직임을 따라간다.)
+        vec2 pw = warpPt(p, scl);
+        float bestMse = 0.0;
+        float bestCn = 0.0;
+        vec3 bestDsum = vec3(0.0);
+        vec2 bestShift = mv.xy;
+        bool found = false;
+        for (int k = 0; k < 17; k++) {
+            vec2 d;
+            if (k == 0) d = vec2(0.0);
+            else if (k == 1) d = vec2(-1.0, 0.0);
+            else if (k == 2) d = vec2(1.0, 0.0);
+            else if (k == 3) d = vec2(-3.0, 0.0);
+            else if (k == 4) d = vec2(3.0, 0.0);
+            else if (k == 5) d = vec2(-7.0, 0.0);
+            else if (k == 6) d = vec2(7.0, 0.0);
+            else if (k == 7) d = vec2(-15.0, 0.0);
+            else if (k == 8) d = vec2(15.0, 0.0);
+            else if (k == 9) d = vec2(0.0, -2.0);
+            else if (k == 10) d = vec2(0.0, 2.0);
+            else if (k == 11) d = vec2(0.0, -4.0);
+            else if (k == 12) d = vec2(0.0, 4.0);
+            else if (k == 13) d = vec2(0.0, -8.0);
+            else if (k == 14) d = vec2(0.0, 8.0);
+            else if (k == 15) d = vec2(-4.0, -4.0);
+            else d = vec2(4.0, 4.0);
+            vec2 sh = mv.xy + d;
+            vec2 q = pw + sh;
+            if (q.x < 0.0 || q.x > FW - 1.0 || q.y < 0.0 || q.y > FHB - 1.0) continue;
+            if (holeLin(s, q) > 0.02) continue;
+            vec3 dsum;
+            float cn;
+            float mse = ctxMSE(s, p, scl, sh, dsum, cn);
+            if (cn < 2.0) continue;
+            if (!found || mse * bestCn < bestMse * cn) {
+                found = true;
+                bestMse = mse;
+                bestCn = cn;
+                bestDsum = dsum;
+                bestShift = sh;
+            }
         }
-        float pen = 0.6;
-        vec3 fill = cs;
-        if (cn >= 2.0) {
-            pen = exp(-(mse / cn) / 0.003);
-            fill = clamp(cs + clamp(dsum / cn, vec3(-0.08), vec3(0.08)) * 0.8, 0.0, 1.0);
+        if (found) {
+            // 서브픽셀 마무리: 최적 오프셋 근처 x/y 반 픽셀 점들을 선형 보간
+            // 샘플링으로 평가한다(선형 필터가 서브픽셀 위치의 값을 만든다).
+            for (int k = 0; k < 4; k++) {
+                vec2 d = (k == 0) ? vec2(0.5, 0.0) : ((k == 1) ? vec2(-0.5, 0.0) : ((k == 2) ? vec2(0.0, 0.5) : vec2(0.0, -0.5)));
+                vec2 sh = bestShift + d;
+                vec2 q = pw + sh;
+                if (q.x < 0.0 || q.x > FW - 1.0 || q.y < 0.0 || q.y > FHB - 1.0) continue;
+                if (holeLin(s, q) > 0.02) continue;
+                vec3 dsum;
+                float cn;
+                float mse = ctxMSE(s, p, scl, sh, dsum, cn);
+                if (cn < 2.0) continue;
+                if (mse * bestCn < bestMse * cn) {
+                    bestMse = mse;
+                    bestCn = cn;
+                    bestDsum = dsum;
+                    bestShift = sh;
+                }
+            }
+        }
+        float pen;
+        vec3 fill;
+        if (found) {
+            vec3 cs = bandRGB(s, pw + bestShift);
+            pen = exp(-(bestMse / bestCn) / 0.003);
+            fill = clamp(cs + clamp(bestDsum / bestCn, vec3(-0.08), vec3(0.08)) * 0.8, 0.0, 1.0);
+        } else {
+            // 어떤 후보도 문맥 검증(cn>=2)을 통과하지 못했다: 전역 워프 위치를
+            // pen=0.6 의 가중치로라도 쓴다(후보 부족으로 공간 폴백이 번지는 것을 막는다).
+            vec2 q = pw + mv.xy;
+            if (q.x < 0.0 || q.x > FW - 1.0 || q.y < 0.0 || q.y > FHB - 1.0) continue;
+            if (holeLin(s, q) > 0.02) continue;
+            pen = 0.6;
+            fill = bandRGB(s, q);
         }
         float w = mv.z * pen * (1.0 / (1.0 + slotSec(s) * 2.0)) * (0.5 + 0.5 * mv.w);
         acc += fill * w * w;
@@ -871,7 +1091,10 @@ $patchSnippet
             if (length(bun - bgEst) < 0.2) x = mix(bgEst, clamp(bun, 0.0, 1.0), smoothstep(0.01, 0.04, den));
         }
     }
-    x = mix(x, bgEst, coreA(p));
+    // 구멍 내부(az~1)에서는 언믹싱 대신 배경 추정치를 그대로 쓴다: 글리프 가장자리의
+    // 안티앨리어싱 픽셀이 부분적으로만 지워지면 옅은 잔상(외곽선 메아리)이 남는다.
+    // matting 은 알파가 부분적인 깃털 영역에서만 의미가 있다.
+    x = mix(x, bgEst, max(coreA(p), smoothstep(0.55, 0.85, az)));
     return vec4(clamp(x, 0.0, 1.0), az);
 }
 

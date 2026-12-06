@@ -4,19 +4,24 @@ import com.lilac.anime.Anime
 import com.lilac.anime.Episode
 
 /**
- * Compatibility facade for the Linkkf-specific callers already present in v29.
+ * Linkkf API client.
  *
- * The public method names are retained so the rest of the application does not
- * need to know that Linkkf has moved from its old JSON endpoints to linkani.tv.
+ * 2026-11: linkkf.app 와 그 JSON API(5imgdarr.top 계열)가 모두 폐쇄되었다.
+ * 사이트는 linkani.tv 로 이전했고 서버 렌더링 HTML 로 동작한다.
+ * 이 클래스는 기존 호출처(AnimeRepository/AnimeViewModel/SearchScreen 등)의
+ * 공개 API 를 그대로 유지하면서, 실제 동작은 [LinkaniApiClient] (linkani.tv
+ * HTML 파싱) 로 위임한다. 죽은 옛 엔드포인트는 더 이상 호출하지 않는다.
  */
 class LinkkfApiClient {
     companion object {
+        /** linkkf.app -> linkani.tv 이전 후의 실제 웹 베이스. */
         const val WEB_BASE = "https://linkani.tv"
+        /** 옛 JSON API 는 폐쇄됨. 호환을 위해 상수만 유지한다. */
         const val API_BASE = WEB_BASE
         const val EPISODE_API_BASE = WEB_BASE
     }
 
-    private val client = LinkkfClient()
+    private val linkani = LinkaniApiClient()
 
     data class FilterTag(
         val id: Int,
@@ -56,29 +61,19 @@ class LinkkfApiClient {
     )
 
     fun getHome(page: Int = 1, limit: Int = 12): List<Anime> =
-        loadList(listUrl(page), limit)
+        linkani.getHome(page, limit)
 
-    /** Search the current server-rendered Linkani catalog. */
-    fun search(query: String, limit: Int = 60): List<Anime> {
-        val term = query.trim()
-        if (term.isBlank()) return emptyList()
-        val encoded = java.net.URLEncoder.encode(term, "UTF-8")
-        val urls = listOf("$WEB_BASE/?s=$encoded", "$WEB_BASE/search/?s=$encoded")
-        for (url in urls) {
-            val parsed = runCatching { loadList(url, limit) }.getOrDefault(emptyList())
-            if (parsed.isNotEmpty()) return parsed
-        }
-        // Some versions of the site omit a WordPress-style search page; use the
-        // current catalog cards as a bounded fallback rather than returning no results.
-        val key = normalizeSearch(term)
-        return (1..8).asSequence().flatMap { page ->
-            runCatching { getHome(page, 60).asSequence() }.getOrDefault(emptySequence())
-        }.filter { normalizeSearch(it.title + " " + it.native + " " + it.romaji + " " + it.english).contains(key) }
-            .distinctBy { it.id }.take(limit).toList()
-    }
+    fun search(query: String, limit: Int = 60): List<Anime> =
+        linkani.search(query, limit)
 
-    private fun normalizeSearch(value: String): String =
-        value.lowercase(java.util.Locale.ROOT).replace(Regex("[\\s\\-_:·.,!?\"'()\\[\\]~]+"), "")
+    fun getSeasonType(tagId: Int, limit: Int = 20): List<Anime> =
+        linkani.getSeasonType(tagId, limit)
+
+    fun getScheduleForDay(day: String, limit: Int = 50): List<Anime> =
+        linkani.getScheduleForDay(day, limit)
+
+    fun getFilterTags(taxonomy: String): List<FilterTag> =
+        linkani.getFilterTags(taxonomy).map { FilterTag(it.id, it.name, it.slug, it.count) }
 
     fun getFilteredAnime(
         page: Int = 1,
@@ -87,177 +82,35 @@ class LinkkfApiClient {
         genreIds: List<Int> = emptyList(),
         yearIds: List<Int> = emptyList()
     ): FilterResult {
-        // The new site exposes filter links rather than the old numeric API.
-        // Preserve the old integer contract by resolving IDs back to routes.
-        val route = filterRoute(seasonTypeIds, genreIds, yearIds)
-        val url = pagedRoute(route, page)
-        val items = loadList(url, limit)
-        val totalPages = detectTotalPages(url)
-        return FilterResult(items, page.coerceAtMost(totalPages), totalPages, items.size)
+        val result = linkani.getFilteredAnime(page, limit, seasonTypeIds, genreIds, yearIds)
+        return FilterResult(result.items, result.page, result.totalPages, result.totalResults)
     }
 
-    fun getFilterTags(taxonomy: String): List<FilterTag> {
-        val document = client.getDocument("$WEB_BASE/list/2/")
-        val selector = when (taxonomy) {
-            "anime-seasontype" -> "a[href*='/list/2/lang/']"
-            "anigenres" -> "a[href*='/list/2/class/']"
-            "anime-seasonys" -> "a[href*='/list/2/year/']"
-            else -> ""
-        }
+    fun getSchedule(categoryTagId: Int, limit: Int = 50): List<Anime> =
+        linkani.getSchedule(categoryTagId, limit)
 
-        if (selector.isBlank()) return emptyList()
+    fun getAnime(postId: String): Anime? = linkani.getAnime(postId)
 
-        return document.select(selector)
-            .mapNotNull { a ->
-                val name = a.text().trim()
-                val href = a.attr("href").trim()
-                if (name.isBlank() || href.isBlank()) return@mapNotNull null
-                val weekday = name in setOf("월", "화", "수", "목", "금", "토", "일")
-                if (name.equals("Genres", true) || name.equals("Year", true) ||
-                    name.equals("Type", true) || name.equals("Anime", true) ||
-                    weekday
-                ) return@mapNotNull null
-                FilterTag(
-                    id = stableId(href),
-                    name = name,
-                    slug = href
-                )
-            }
-            .distinctBy { it.id }
-    }
-
-    fun getSchedule(categoryTagId: Int, limit: Int = 50): List<Anime> {
-        val day = when (categoryTagId) {
-            21189 -> "월"
-            21190 -> "화"
-            21191 -> "수"
-            21192 -> "목"
-            21193 -> "금"
-            21194 -> "토"
-            21195 -> "일"
-            else -> null
-        } ?: return getHome(1, limit)
-
-        val encoded = java.net.URLEncoder.encode(day, "UTF-8").replace("+", "%20")
-        return loadList("$WEB_BASE/list/2/class/$encoded/", limit)
-    }
-
-    fun getAnime(postId: String): Anime? {
-        if (postId.isBlank()) return null
-        val url = "$WEB_BASE/ani/${postId.trim('/')}/"
-        val document = client.getDocument(url)
-        val seed = Anime(
-            id = postId.trim('/'),
-            title = document.selectFirst(".detail-info-title")?.text()?.trim().orEmpty(),
-            detailUrl = url
-        )
-        return LinkkfParser.parseAnimeDetail(document, seed)
-    }
-
-    fun getEpisodes(postId: String, serverId: Int = 1): List<Episode> =
-        getAnime(postId)?.episodes.orEmpty()
-
-    fun getEpisodeServers(postId: String): List<EpisodeServer> {
-        val episodes = getEpisodes(postId)
-        if (episodes.isEmpty()) return emptyList()
-        // The supplied HAR shows a single active "DB" source on the current site.
-        return listOf(EpisodeServer(1, "DB", episodes))
-    }
-
-    fun getScheduleForDay(day: String, limit: Int = 50): List<Anime> {
-        val normalized = day.trim()
-        if (normalized.isBlank()) return getHome(1, limit)
-        val encoded = java.net.URLEncoder.encode(normalized, "UTF-8").replace("+", "%20")
-        return loadList("$WEB_BASE/list/2/class/$encoded/", limit)
-    }
-
-    fun getSeasonType(tagId: Int, limit: Int = 20): List<Anime> {
-        val route = when (tagId) {
-            // Current site's useful source-specific home sections.
-            5086 -> "$WEB_BASE/label/topday/"
-            5061 -> "$WEB_BASE/list/2/lang/Movie/"
-            5085 -> "$WEB_BASE/list/9/"
-            else -> "$WEB_BASE/list/2/"
-        }
-        return loadList(route, limit)
-    }
-
+    /** linkani.tv 는 조회수 API 를 노출하지 않는다. 항상 null. */
     fun getViewStats(postId: String): ViewStats? = null
+
+    /** linkani.tv 는 조회수 기록 API 를 노출하지 않는다. 항상 false. */
     fun recordView(postId: String): Boolean = false
 
-    fun getRelatedSeries(seriesTagIds: List<Int>, currentPostId: String): List<RelatedSeries> {
-        val anime = getAnime(currentPostId) ?: return emptyList()
-        // Current Linkkf pages expose "관련 애니" as ordinary HTML cards.
-        val document = client.getDocument(anime.detailUrl)
-        val items = document.select(".detail-actor-box .vod-item").mapNotNull { card ->
-            val a = card.selectFirst("h3.vod-item-title a[href]") ?: return@mapNotNull null
-            val href = a.absUrl("href")
-            val id = href.trimEnd('/').substringAfterLast('/')
-            val title = a.text().trim()
-            if (id.isBlank() || title.isBlank() || id == currentPostId) null
-            else Anime(
-                id = id,
-                title = title,
-                poster = card.selectFirst(".img-wrapper")?.attr("data-original").orEmpty().let { abs(it) },
-                detailUrl = href
-            )
-        }.distinctBy { it.id }
+    fun getRelatedSeries(seriesTagIds: List<Int>, currentPostId: String): List<RelatedSeries> =
+        linkani.getRelatedSeries(seriesTagIds, currentPostId)
+            .map { RelatedSeries(it.id, it.name, it.count, it.items) }
 
-        return if (items.isEmpty()) emptyList()
-        else listOf(RelatedSeries(1, "관련 애니", items.size, items))
-    }
+    fun getEpisodeServers(postId: String): List<EpisodeServer> =
+        linkani.getEpisodeServers(postId).map { EpisodeServer(it.id, it.name, it.episodes) }
 
+    fun getEpisodes(postId: String, serverId: Int = 1): List<Episode> =
+        linkani.getEpisodes(postId, serverId)
+
+    /**
+     * 옛 apilink2.php 토큰(player 링크) 조회는 폐쇄되었다. 재생은 이제
+     * watch 페이지(player_aaaa) 기반 [com.lilac.anime.network.LinkaniPlayerResolver]
+     * 로 해결된다. 호환 호출처를 위해 빈 목록을 반환한다.
+     */
     fun getPlayerLinks(episodeToken: String): List<PlayerLink> = emptyList()
-
-    private fun loadList(url: String, limit: Int): List<Anime> {
-        val document = client.getDocument(url)
-        return LinkkfParser.parseAnimeList(document, limit)
-    }
-
-    private fun listUrl(page: Int): String =
-        if (page <= 1) "$WEB_BASE/list/2/"
-        else "$WEB_BASE/list/2/page/$page/"
-
-    private fun pagedRoute(route: String, page: Int): String {
-        if (page <= 1) return route
-        return if (route.endsWith("/")) "${route}page/$page/" else "$route/page/$page/"
-    }
-
-    private fun detectTotalPages(url: String): Int {
-        val document = runCatching { client.getDocument(url) }.getOrNull() ?: return 1
-        val pages = document.select("a[href]").mapNotNull { a ->
-            // Raw string 안에서는 \\d 가 '리터럴 백슬래시 + d' 로 해석되어 아무 페이지도
-            // 매치하지 못했다(항상 1 반환). \d 로 수정해야 페이지네이션이 동작한다.
-            Regex("""/page/(\d+)/?$""").find(a.attr("href"))?.groupValues?.getOrNull(1)?.toIntOrNull()
-        }
-        return pages.maxOrNull() ?: 1
-    }
-
-    private fun filterRoute(
-        seasonTypeIds: List<Int>,
-        genreIds: List<Int>,
-        yearIds: List<Int>
-    ): String {
-        val document = runCatching { client.getDocument("$WEB_BASE/list/2/") }.getOrNull()
-        fun findRoute(id: Int): String? {
-            if (document == null) return null
-            return document.select("a[href]").firstOrNull { stableId(it.attr("href")) == id }?.attr("href")
-        }
-        val routeId = genreIds.firstOrNull() ?: yearIds.firstOrNull() ?: seasonTypeIds.firstOrNull()
-        val route = routeId?.let(::findRoute)
-        return if (route.isNullOrBlank()) "$WEB_BASE/list/2/" else abs(route)
-    }
-
-    private fun stableId(route: String): Int =
-        route.hashCode().let { if (it == Int.MIN_VALUE) 1 else kotlin.math.abs(it) }
-
-    private fun abs(value: String): String {
-        val v = value.trim()
-        return when {
-            v.startsWith("http://") || v.startsWith("https://") -> v
-            v.startsWith("//") -> "https:$v"
-            v.startsWith("/") -> "$WEB_BASE$v"
-            else -> "$WEB_BASE/$v"
-        }
-    }
 }

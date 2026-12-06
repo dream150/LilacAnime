@@ -133,6 +133,19 @@ object CloudflareWebFetcher {
                     latch.countDown()
                     return true
                 }
+                // linkani.tv 가 Azure Front Door 인증서 바인딩이 깨진 상태일 때
+                // WebView fetch 백업 경로까지 막히지 않게 한다. (LinkaniTlsCompat 참고)
+                override fun onReceivedSslError(
+                    view: WebView?,
+                    handler: android.webkit.SslErrorHandler,
+                    error: android.net.http.SslError?
+                ) {
+                    if (LinkaniTlsCompat.acceptWebViewSslError(error)) {
+                        handler.proceed()
+                    } else {
+                        handler.cancel()
+                    }
+                }
             }
             webView = wv
             // 사이트 origin 을 가진 빈 페이지에서 same-origin fetch 를 수행 (SPA 전체를 로드하지 않음)

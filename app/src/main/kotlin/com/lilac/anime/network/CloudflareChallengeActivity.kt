@@ -91,6 +91,21 @@ class CloudflareChallengeActivity : ComponentActivity() {
                 return true
             }
 
+            // linkani.tv 의 Azure Front Door 인증서 바인딩이 깨져 있을 때도
+            // 챌린지 인증 시도 자체는 가능해야 한다. (LinkaniTlsCompat 참고)
+            override fun onReceivedSslError(
+                view: WebView?,
+                handler: android.webkit.SslErrorHandler,
+                error: android.net.http.SslError?
+            ) {
+                if (LinkaniTlsCompat.acceptWebViewSslError(error)) {
+                    handler.proceed()
+                } else {
+                    handler.cancel()
+                    finishWith(false)
+                }
+            }
+
             override fun onPageFinished(view: WebView, finishedUrl: String?) {
                 if (done) return
                 runCatching {
